@@ -1,0 +1,15 @@
+{
+  "name": "モールスライト発信機",
+  "short_name": "モールスライト",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#121212",
+  "theme_color": "#121212",
+  "icons": [
+    {
+      "src": "https://via.placeholder.com/192/ffca28/121212?text=SOS",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}

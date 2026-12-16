@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#121212">
+  <link rel="manifest" href="manifest.json">
+  <title>モールスライト発信機</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      margin: 0; padding: 20px; background: #121212; color: #f0f0f0;
+      display: flex; flex-direction: column; align-items: center; min-height: 100vh;
+    }
+    h1 { font-size: 1.3rem; margin: 0 0 16px; color: #ffca28; }
+    .card {
+      width: 100%; max-width: 440px; background: #1e1e1e; border-radius: 12px;
+      padding: 16px; margin-bottom: 16px; box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    }
+    .status {
+      font-size: 0.85rem; padding: 8px 12px; border-radius: 8px;
+      background: #2c2c2c; margin-bottom: 12px; color: #bbb;
+    }
+    label { display: block; font-size: 0.85rem; margin-bottom: 6px; color: #aaa; }
+    input[type="text"] {
+      width: 100%; padding: 12px; font-size: 1.1rem; border-radius: 8px;
+      border: 1px solid #444; background: #2a2a2a; color: #fff; margin-bottom: 12px;
+    }
+    .morse-preview {
+      min-height: 36px; padding: 8px; background: #141414; border-radius: 6px;
+      font-family: monospace; font-size: 1.2rem; letter-spacing: 2px;
+      color: #ffca28; word-break: break-all; margin-bottom: 12px;
+    }
+    .row { display: flex; gap: 8px; margin-bottom: 12px; }
+    button {
+      flex: 1; padding: 14px; font-size: 1rem; font-weight: bold; border: none;
+      border-radius: 8px; cursor: pointer; transition: opacity 0.15s;
+    }
+    button:active { opacity: 0.75; }
+    .btn-primary { background: #ffca28; color: #121212; }
+    .btn-danger { background: #e53935; color: #fff; }
+    .btn-sub { background: #333; color: #fff; }
+    .btn-key {
+      width: 100%; padding: 28px; font-size: 1.2rem; background: #2962ff; color: #fff;
+      user-select: none; -webkit-user-select: none; touch-action: manipulation;
+    }
+    .btn-key.active { background: #ffca28; color: #121212; }
+    .slider-wrap { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    input[type="range"] { flex: 1; }
+    /* 画面フラッシュ用オーバーレイ（iPhone等のLED非対応端末用） */
+    #screenFlash {
+      position: fixed; inset: 0; background: #ffffff; z-index: 9999;
+      display: none; align-items: center; justify-content: center;
+      color: #000; font-weight: bold; font-size: 1.5rem;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>🔦 モールスライト発信機</h1>
+
+  <div class="card">
+    <div id="statusBox" class="status">ライト準備中...（「ライト有効化」を押してください）</div>
+    <div class="row">
+      <button id="initBtn" class="btn-sub">ライト有効化 (カメラ許可)</button>
+      <button id="modeBtn" class="btn-sub">モード: 背面LED</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <label for="textInput">送信テキスト（英数字・記号）</label>
+    <input type="text" id="textInput" value="SOS" placeholder="例: SOS, CQ, HELLO">
+    <div id="morsePreview" class="morse-preview">... --- ...</div>
+
+    <div class="slider-wrap">
+      <label style="margin:0;">速度:</label>
+      <input type="range" id="speedSlider" min="5" max="25" value="12">
+      <span id="speedLabel">12 WPM</span>
+    </div>
+
+    <div class="row">
+      <button id="sendBtn" class="btn-primary">▶ 発光スタート</button>
+      <button id="sosBtn" class="btn-danger">SOS 緊急発信</button>
+    </div>
+    <button id="stopBtn" class="btn-sub" style="width:100%;">■ 停止</button>
+  </div>
+
+  <div class="card">
+    <label>手動電鍵（押している間だけ発光）</label>
+    <button id="manualKey" class="btn-key">長押しで発光</button>
+  </div>
+
+  <div id="screenFlash">タップで停止</div>
+
+  <script>
+    // モールス符号辞書
+    const MORSE_CODE = {
+      'A':'.-', 'B':'-...', 'C':'-.-.', 'D':'-..', 'E':'.', 'F':'..-.',
+      'G':'--.', 'H':'....', 'I':'..', 'J':'.---', 'K':'-.-', 'L':'.-..',
+      'M':'--', 'N':'-.', 'O':'---', 'P':'.--.', 'Q':'--.-', 'R':'.-.',
+      'S':'...', 'T':'-', 'U':'..-', 'V':'...-', 'W':'.--', 'X':'-..-',
+      'Y':'-.--', 'Z':'--..',
+      '0':'-----', '1':'.----', '2':'..---', '3':'...--', '4':'....-',
+      '5':'.....', '6':'-....', '7':'--...', '8':'---..', '9':'----.',
+      '.':'.-.-.-', ',':'--..--', '?':'..--..', '/':'-..-.', '-':'-....-',
+      '(':'-.--.', ')':'-.--.-', '@':'.--.-.', ' ':'/'
+    };
+
+    let videoTrack = null;
+    let useScreenFlash = false;
+    let isTransmitting = false;
+    let abortController = null;
+
+    const statusBox = document.getElementById('statusBox');
+    const textInput = document.getElementById('textInput');
+    const morsePreview = document.getElementById('morsePreview');
+    const speedSlider = document.getElementById('speedSlider');
+    const speedLabel = document.getElementById('speedLabel');
+    const screenFlash = document.getElementById('screenFlash');
+    const modeBtn = document.getElementById('modeBtn');
+
+    // テキストをモールス符号に変換
+    function textToMorse(text) {
+      return text.toUpperCase().split('').map(ch => MORSE_CODE[ch] || '').filter(Boolean).join(' ');
+    }
+
+    // プレビュー更新
+    function updatePreview() {
+      morsePreview.textContent = textToMorse(textInput.value) || '(符号なし)';
+    }
+    textInput.addEventListener('input', updatePreview);
+    speedSlider.addEventListener('input', () => {
+      speedLabel.textContent = `${speedSlider.value} WPM`;
+    });
+
+    // 背面LEDカメラトラックの初期化
+    async function initTorch() {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('カメラAPI非対応ブラウザ');
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' }
+        });
+        const track = stream.getVideoTracks()[0];
+        const capabilities = track.getCapabilities ? track.getCapabilities() : {};
+
+        if (!capabilities.torch) {
+          track.stop();
+          throw new Error('この端末・ブラウザは背面LED制御に非対応です');
+        }
+        videoTrack = track;
+        useScreenFlash = false;
+        modeBtn.textContent = 'モード: 背面LED';
+        statusBox.textContent = '✅ 背面LEDライトの準備完了';
+        statusBox.style.color = '#81c784';
+      } catch (err) {
+        useScreenFlash = true;
+        modeBtn.textContent = 'モード: 画面フラッシュ';
+        statusBox.textContent = `⚠️ 背面LED不可（${err.message}）→ 画面フラッシュモードで動作します`;
+        statusBox.style.color = '#ffb74d';
+      }
+    }
+
+    document.getElementById('initBtn').addEventListener('click', initTorch);
+
+    // モード手動切替
+    modeBtn.addEventListener('click', () => {
+      useScreenFlash = !useScreenFlash;
+      modeBtn.textContent = useScreenFlash ? 'モード: 画面フラッシュ' : 'モード: 背面LED';
+    });
+
+    // ライトON/OFF制御
+    async function setLight(on) {
+      if (useScreenFlash || !videoTrack) {
+        screenFlash.style.display = on ? 'flex' : 'none';
+      } else {
+        try {
+          await videoTrack.applyConstraints({ advanced: [{ torch: on }] });
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    }
+
+    // スリープ関数（中断対応）
+    function sleep(ms, signal) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    }
+
+    // モールス信号の発光ループ
+    async function transmit(text, loop = false) {
+      stopTransmit();
+      if (!videoTrack && !useScreenFlash) {
+        await initTorch();
+      }
+
+      isTransmitting = true;
+      abortController = new AbortController();
+      const signal = abortController.signal;
+
+      // PARIS基準: 1短点(dot)の長さ(ms) = 1200 / WPM
+      const dotMs = Math.round(1200 / Number(speedSlider.value));
+      const morse = textToMorse(text);
+
+      try {
+        do {
+          for (let i = 0; i < morse.length; i++) {
+            if (signal.aborted) break;
+            const symbol = morse[i];
+
+            if (symbol === '.') {
+              await setLight(true);
+              await sleep(dotMs, signal);
+              await setLight(false);
+              await sleep(dotMs, signal); // 符号間スペース(1短点)
+            } else if (symbol === '-') {
+              await setLight(true);
+              await sleep(dotMs * 3, signal); // 長点(3短点)
+              await setLight(false);
+              await sleep(dotMs, signal);
+            } else if (symbol === ' ') {
+              await sleep(dotMs * 2, signal); // 文字間スペース(計3短点)
+            } else if (symbol === '/') {
+              await sleep(dotMs * 4, signal); // 単語間スペース(計7短点)
+            }
+          }
+          if (loop) await sleep(dotMs * 7, signal);
+        } while (loop && !signal.aborted);
+      } catch (e) {
+        if (e.name !== 'AbortError') console.error(e);
+      } finally {
+        await setLight(false);
+        isTransmitting = false;
+      }
+    }
+
+    function stopTransmit() {
+      if (abortController) {
+        abortController.abort();
+        abortController = null;
+      }
+      isTransmitting = false;
+      setLight(false);
+    }
+
+    document.getElementById('sendBtn').addEventListener('click', () => {
+      transmit(textInput.value, false);
+    });
+
+    document.getElementById('sosBtn').addEventListener('click', () => {
+      textInput.value = 'SOS';
+      updatePreview();
+      transmit('SOS', true); // 停止するまで繰り返しSOS発信
+    });
+
+    document.getElementById('stopBtn').addEventListener('click', stopTransmit);
+    screenFlash.addEventListener('click', stopTransmit);
+
+    // 手動電鍵イベント
+    const manualKey = document.getElementById('manualKey');
+    const keyDown = async (e) => {
+      e.preventDefault();
+      stopTransmit();
+      if (!videoTrack && !useScreenFlash) await initTorch();
+      manualKey.classList.add('active');
+      await setLight(true);
+    };
+    const keyUp = async (e) => {
+      e.preventDefault();
+      manualKey.classList.remove('active');
+      await setLight(false);
+    };
+
+    manualKey.addEventListener('pointerdown', keyDown);
+    manualKey.addEventListener('pointerup', keyUp);
+    manualKey.addEventListener('pointerleave', keyUp);
+    manualKey.addEventListener('pointercancel', keyUp);
+
+    // Service Worker登録（PWA化）
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  </script>
+</body>
+</html>
